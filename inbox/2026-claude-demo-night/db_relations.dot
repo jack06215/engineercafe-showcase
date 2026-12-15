@@ -1,0 +1,76 @@
+digraph G {
+  rankdir=LR; splines=true; nodesep=0.35; ranksep=0.9;
+  graph [fontname="Helvetica", fontsize=13, bgcolor="white", pad=0.3];
+  node [shape=plain, fontname="Helvetica", fontsize=11];
+  edge [fontname="Helvetica", fontsize=10, color="#555555"];
+
+  subgraph cluster_dagster { label="Dagster assets (Python)"; style="rounded,dashed"; color="#999999";
+    a_scan [shape=box, style="rounded,filled", fillcolor="#FFF4D6", label="raw_file_scans\n(46 folder partitions)"];
+    a_rename [shape=box, style="rounded,filled", fillcolor="#FFF4D6", label="renamed_files /\nundo_renames"];
+  }
+
+  subgraph cluster_raw { label="raw  (Parquet / CSV files, read as views)"; style=rounded; color="#B9B9B9";
+    raw_scans [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#F2F2F2">
+      <tr><td bgcolor="#DDDDDD"><b>raw.scans</b></td></tr>
+      <tr><td align="left" port="pk">🔑 scan_id</td></tr>
+      <tr><td align="left">folder, scanned_at</td></tr>
+      <tr><td align="left">file_count, accepted</td></tr></table>>];
+    raw_files [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#F2F2F2">
+      <tr><td bgcolor="#DDDDDD"><b>raw.file_scans</b></td></tr>
+      <tr><td align="left" port="fk">scan_id → scans</td></tr>
+      <tr><td align="left">path, size, sha256</td></tr>
+      <tr><td align="left">EXIF / video / GPS</td></tr></table>>];
+    raw_log [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#F2F2F2">
+      <tr><td bgcolor="#DDDDDD"><b>raw.rename_log</b></td></tr>
+      <tr><td align="left">batch_id, action</td></tr>
+      <tr><td align="left">old_path, new_path</td></tr></table>>];
+  }
+
+  subgraph cluster_stg { label="staging  (clean types, work out taken_at, kind)"; style=rounded; color="#9DB8D9";
+    stg_scans [shape=box, style="rounded,filled", fillcolor="#E3EEFA", label="stg_scans"];
+    stg_files [shape=box, style="rounded,filled", fillcolor="#E3EEFA", label="stg_file_scans"];
+    stg_log [shape=box, style="rounded,filled", fillcolor="#E3EEFA", label="stg_rename_log"];
+  }
+
+  subgraph cluster_int { label="intermediate / snapshot"; style=rounded; color="#A9CFA9";
+    int_cur [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#E6F4E6">
+      <tr><td bgcolor="#C9E6C9"><b>int_current_files</b></td></tr>
+      <tr><td align="left">files of each folder's</td></tr>
+      <tr><td align="left">latest accepted scan</td></tr></table>>];
+    hist [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#E6F4E6">
+      <tr><td bgcolor="#C9E6C9"><b>snapshots.file_history</b></td></tr>
+      <tr><td align="left">🔑 path (SCD type 2)</td></tr>
+      <tr><td align="left">dbt_valid_from / to</td></tr>
+      <tr><td align="left">dbt_is_deleted</td></tr></table>>];
+  }
+
+  subgraph cluster_marts { label="marts  (the tables you query)"; style=rounded; color="#D9A9A9";
+    media [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#FBE6E6">
+      <tr><td bgcolor="#F2C9C9"><b>media_files</b></td></tr>
+      <tr><td align="left">🔑 path</td></tr>
+      <tr><td align="left">kind, size, taken_at</td></tr>
+      <tr><td align="left">GPS, camera, first_seen_at</td></tr></table>>];
+    plan [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#FBE6E6">
+      <tr><td bgcolor="#F2C9C9"><b>rename_plan</b></td></tr>
+      <tr><td align="left">🔑 path → new_path</td></tr>
+      <tr><td align="left">checks: unique, free,</td></tr>
+      <tr><td align="left">file unchanged</td></tr></table>>];
+    mlog [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="#FBE6E6">
+      <tr><td bgcolor="#F2C9C9"><b>rename_log</b> (incremental)</td></tr>
+      <tr><td align="left">batch_id, old_path, new_path</td></tr></table>>];
+  }
+
+  a_scan -> raw_scans [label="writes Parquet"];
+  a_scan -> raw_files;
+  raw_scans:pk -> raw_files:fk [style=dashed, arrowhead=crow, color="#888888", label="1 : N", constraint=false];
+  a_rename -> raw_log [label="writes CSV"];
+
+  raw_scans -> stg_scans; raw_files -> stg_files; raw_log -> stg_log;
+  stg_scans -> int_cur [label="latest accepted"];
+  stg_files -> int_cur [label="join folder + scan_id"];
+  int_cur -> hist [label="snapshot"];
+  int_cur -> media; hist -> media [taillabel="first_seen", labeldistance=3];
+  int_cur -> plan [label="13-digit names"];
+  stg_log -> mlog;
+  plan -> a_rename [style=dashed, color="#C0504D", label="read after checks pass", constraint=false];
+}
